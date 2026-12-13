@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import time
+import uuid
 from typing import Any, Literal, TypedDict
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
@@ -161,8 +164,17 @@ def generate_report_node(state: JobSearchState) -> dict[str, Any]:
     return {"report": "\n".join(lines)}
 
 
-def build_graph():
-    """Build and compile the Job Search LangGraph with conditional routing and retries."""
+def make_thread_config(thread_id: str | None = None) -> dict[str, Any]:
+    """Create a LangGraph RunnableConfig with a thread_id for checkpointing."""
+    return {"configurable": {"thread_id": thread_id or str(uuid.uuid4())}}
+
+
+def build_graph(checkpointer: BaseCheckpointSaver | None = None):
+    """Build and compile the Job Search LangGraph with checkpointing.
+
+    Args:
+        checkpointer: Optional LangGraph checkpointer. Defaults to an in-memory ``MemorySaver``.
+    """
     builder = StateGraph(JobSearchState)
     builder.add_node("fetch_jobs", fetch_jobs_node)
     builder.add_node("retry_or_relax", retry_or_relax_node)
@@ -184,4 +196,4 @@ def build_graph():
     builder.add_edge("analyze_jobs", "generate_report")
     builder.add_edge("generate_report", END)
 
-    return builder.compile()
+    return builder.compile(checkpointer=checkpointer or MemorySaver())
