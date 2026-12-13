@@ -66,7 +66,114 @@ def fetch_jobs(
     jobs = payload.get("jobs")
     if not isinstance(jobs, list):
         raise RemotiveAPIError("Unexpected Remotive API response format: missing 'jobs' list.")
-    return jobs
+    return filter_and_rank_jobs(
+        jobs,
+        search=search,
+        category=category,
+        limit=effective_limit,
+    )
+
+
+def _normalize_slug(text: str) -> str:
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+def filter_and_rank_jobs(
+    jobs: list[dict[str, Any]],
+    search: str | None = None,
+    category: str | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Filter jobs locally by search keywords and category, ranking title matches first.
+
+    Remotive's public API may ignore ``search``, ``category``, or ``limit`` query
+    parameters, so client-side filtering ensures only relevant jobs are returned.
+    """
+    filtered = jobs
+
+    if category and category.strip():
+        cat_norm = _normalize_slug(category)
+        filtered = [
+            j
+            for j in filtered
+            if cat_norm in _normalize_slug(str(j.get("category") or ""))
+            or _normalize_slug(str(j.get("category") or "")) in cat_norm
+        ]
+
+    if search and search.strip():
+        tokens = [t.lower() for t in search.strip().split() if t.strip()]
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for job in filtered:
+            title = str(job.get("title") or "").lower()
+            tags = " ".join(str(t) for t in (job.get("tags") or [])).lower()
+            cat_text = str(job.get("category") or "").lower()
+            company = str(job.get("company_name") or "").lower()
+            desc = str(job.get("description") or "").lower()
+
+            primary_text = f"{title} {tags} {cat_text}"
+            full_text = f"{primary_text} {company} {desc}"
+
+            if all(tok in full_text for tok in tokens):
+                # Rank title matches highest, then tag/category matches, then description-only.
+                if all(tok in title for tok in tokens):
+                    score = 3
+                elif all(tok in primary_text for tok in tokens):
+                    score = 2
+                else:
+                    score = 1
+                scored.append((score, job))
+
+        scored.sort(key=lambda item: item[0], reverse=True)
+        filtered = [job for _, job in scored]
+
+    if limit is not None and limit > 0:
+        return filtered[:limit]
+    return filtered
+
+
+def fetch_arbeitnow_jobs(
+    search: str | None = None,
+    limit: int | None = None,
+    config: RemotiveConfig = DEFAULT_CONFIG,
+) -> list[dict[str, Any]]:
+    """Fetch and normalize jobs from the free, no-key Arbeitnow public API."""
+    try:
+        response = requests.get(
+            "https://www.arbeitnow.com/api/job-board-api",
+            timeout=config.timeout_seconds,
+        )
+        response.raise_for_status()
+        payload = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise RemotiveAPIError(f"Failed to fetch Arbeitnow jobs: {exc}") from exc
+
+    raw_jobs = payload.get("data")
+    if not isinstance(raw_jobs, list):
+        return []
+
+    normalized: list[dict[str, Any]] = []
+    for item in raw_jobs:
+        if not isinstance(item, dict):
+            continue
+        normalized.append(
+            {
+                "id": item.get("slug") or item.get("url") or item.get("title"),
+                "title": item.get("title") or "Untitled",
+                "company_name": item.get("company_name") or "Unknown",
+                "category": ", ".join(item.get("job_types") or []),
+                "job_type": ", ".join(item.get("job_types") or []),
+                "candidate_required_location": (
+                    "Remote" if item.get("remote") else (item.get("location") or "Onsite/Hybrid")
+                ),
+                "salary": "",
+                "tags": item.get("tags") or [],
+                "url": item.get("url") or "",
+                "description": item.get("description") or "",
+            }
+        )
+
+    effective_limit = limit if limit is not None else config.default_limit
+    return filter_and_rank_jobs(normalized, search=search, limit=effective_limit)
 
 
 def fetch_categories(config: RemotiveConfig = DEFAULT_CONFIG) -> list[dict[str, Any]]:
