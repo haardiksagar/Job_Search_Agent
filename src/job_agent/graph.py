@@ -11,7 +11,10 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+from job_agent.analysis import analyze_jobs, validate_jobs
 from job_agent.config import DEFAULT_CONFIG
+from job_agent.models import AnalysisSummary, JobListing
+from job_agent.report import build_report, render_markdown_report
 from job_agent.tools import search_remotive_jobs
 
 
@@ -21,11 +24,14 @@ class JobSearchState(TypedDict, total=False):
     search: str
     category: str | None
     limit: int
+    extra_skills: list[str]
     retry_count: int
     max_retries: int
     retry_backoff_seconds: float
     raw_jobs: list[dict[str, Any]]
+    validated_jobs: list[dict[str, Any]]
     analysis: dict[str, Any]
+    report_model: dict[str, Any]
     report: str
     error: str | None
 
@@ -120,48 +126,37 @@ def human_review_node(state: JobSearchState) -> Command[Literal["analyze_jobs", 
 
 
 def analyze_jobs_node(state: JobSearchState) -> dict[str, Any]:
-    """Node 2: Summarize fetched job listings."""
-    jobs = state.get("raw_jobs", [])
-    companies = sorted({j.get("company_name", "Unknown") for j in jobs if j.get("company_name")})
+    """Node 2: Validate raw jobs with Pydantic and run salary & skill analysis."""
+    validated = validate_jobs(state.get("raw_jobs") or [])
+    summary = analyze_jobs(validated, extra_skills=state.get("extra_skills"))
     return {
-        "analysis": {
-            "total_jobs": len(jobs),
-            "unique_companies": len(companies),
-            "sample_titles": [j.get("title", "Untitled") for j in jobs[:5]],
-        }
+        "validated_jobs": [job.model_dump() for job in validated],
+        "analysis": summary.model_dump(),
     }
 
 
 def generate_report_node(state: JobSearchState) -> dict[str, Any]:
-    """Node 3: Generate a readable report from the analysis."""
-    if state.get("error"):
-        return {
-            "report": (
-                f"# Job Search Report: {state.get('search', 'python')}\n\n"
-                f"Failed to fetch jobs after {state.get('retry_count', 0)} retries: {state['error']}"
-            )
-        }
+    """Node 3: Build a Pydantic-validated JobSearchReport and render Markdown."""
+    validated_dicts = state.get("validated_jobs") or []
+    jobs = [JobListing.model_validate(j) for j in validated_dicts]
 
-    jobs = state.get("raw_jobs") or []
-    if not jobs:
-        return {
-            "report": (
-                f"# Job Search Report: {state.get('search', 'python')}\n\n"
-                "No matching remote jobs found."
-            )
-        }
+    analysis_dict = state.get("analysis")
+    if analysis_dict:
+        summary = AnalysisSummary.model_validate(analysis_dict)
+    else:
+        summary = analyze_jobs(jobs)
 
-    analysis = state.get("analysis", {})
-    lines = [
-        f"# Job Search Report: {state.get('search', 'python')}",
-        f"- Total jobs found: {analysis.get('total_jobs', 0)}",
-        f"- Unique companies: {analysis.get('unique_companies', 0)}",
-        "",
-        "## Sample Roles",
-    ]
-    for title in analysis.get("sample_titles", []):
-        lines.append(f"- {title}")
-    return {"report": "\n".join(lines)}
+    report_obj = build_report(
+        query=state.get("search", "python"),
+        jobs=jobs,
+        summary=summary,
+        category=state.get("category"),
+        error=state.get("error"),
+    )
+    return {
+        "report_model": report_obj.model_dump(),
+        "report": render_markdown_report(report_obj),
+    }
 
 
 def make_thread_config(thread_id: str | None = None) -> dict[str, Any]:
