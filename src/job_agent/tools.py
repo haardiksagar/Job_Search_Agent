@@ -7,7 +7,11 @@ from typing import Any
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
 
-from job_agent.remotive_client import RemotiveAPIError, fetch_jobs
+from job_agent.remotive_client import (
+    RemotiveAPIError,
+    fetch_arbeitnow_jobs,
+    fetch_jobs,
+)
 
 
 class SearchRemotiveJobsInput(BaseModel):
@@ -38,6 +42,9 @@ def search_remotive_jobs(
     """Search remote job listings from the Remotive public API without an API key."""
     try:
         jobs = fetch_jobs(search=search, category=category, limit=limit)
+        if not jobs and search and search.strip():
+            # Remotive's public API returns a small fixed sample; supplement from Arbeitnow.
+            jobs = fetch_arbeitnow_jobs(search=search, limit=limit)
         return {
             "ok": True,
             "count": len(jobs),
