@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, TypedDict
+import time
+from typing import Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from job_agent.config import DEFAULT_CONFIG
 from job_agent.tools import search_remotive_jobs
 
 
@@ -15,6 +17,9 @@ class JobSearchState(TypedDict, total=False):
     search: str
     category: str | None
     limit: int
+    retry_count: int
+    max_retries: int
+    retry_backoff_seconds: float
     raw_jobs: list[dict[str, Any]]
     analysis: dict[str, Any]
     report: str
@@ -27,13 +32,41 @@ def fetch_jobs_node(state: JobSearchState) -> dict[str, Any]:
         {
             "search": state.get("search", "python"),
             "category": state.get("category"),
-            "limit": state.get("limit", 20),
+            "limit": state.get("limit", DEFAULT_CONFIG.default_limit),
         }
     )
     return {
         "raw_jobs": result.get("jobs", []),
         "error": result.get("error"),
     }
+
+
+def retry_or_relax_node(state: JobSearchState) -> dict[str, Any]:
+    """Retry node: increments retry_count, backs off on errors, or relaxes category filter."""
+    next_retry = state.get("retry_count", 0) + 1
+    backoff = state.get("retry_backoff_seconds", DEFAULT_CONFIG.retry_backoff_seconds)
+    if state.get("error") and backoff > 0:
+        time.sleep(backoff * next_retry)
+
+    updates: dict[str, Any] = {"retry_count": next_retry, "error": None}
+    # If zero jobs were returned with a category filter, broaden the search by dropping category.
+    if not state.get("raw_jobs") and state.get("category"):
+        updates["category"] = None
+    return updates
+
+
+def should_retry_or_proceed(state: JobSearchState) -> Literal["retry", "analyze", "report"]:
+    """Conditional edge router after fetch_jobs."""
+    jobs = state.get("raw_jobs") or []
+    error = state.get("error")
+    if jobs and not error:
+        return "analyze"
+
+    retry_count = state.get("retry_count", 0)
+    max_retries = state.get("max_retries", DEFAULT_CONFIG.max_retries)
+    if retry_count < max_retries:
+        return "retry"
+    return "report"
 
 
 def analyze_jobs_node(state: JobSearchState) -> dict[str, Any]:
@@ -52,7 +85,21 @@ def analyze_jobs_node(state: JobSearchState) -> dict[str, Any]:
 def generate_report_node(state: JobSearchState) -> dict[str, Any]:
     """Node 3: Generate a readable report from the analysis."""
     if state.get("error"):
-        return {"report": f"# Job Search Report\n\nFailed to fetch jobs: {state['error']}"}
+        return {
+            "report": (
+                f"# Job Search Report: {state.get('search', 'python')}\n\n"
+                f"Failed to fetch jobs after {state.get('retry_count', 0)} retries: {state['error']}"
+            )
+        }
+
+    jobs = state.get("raw_jobs") or []
+    if not jobs:
+        return {
+            "report": (
+                f"# Job Search Report: {state.get('search', 'python')}\n\n"
+                "No matching remote jobs found."
+            )
+        }
 
     analysis = state.get("analysis", {})
     lines = [
@@ -68,14 +115,24 @@ def generate_report_node(state: JobSearchState) -> dict[str, Any]:
 
 
 def build_graph():
-    """Build and compile the basic three-node Job Search LangGraph."""
+    """Build and compile the Job Search LangGraph with conditional routing and retries."""
     builder = StateGraph(JobSearchState)
     builder.add_node("fetch_jobs", fetch_jobs_node)
+    builder.add_node("retry_or_relax", retry_or_relax_node)
     builder.add_node("analyze_jobs", analyze_jobs_node)
     builder.add_node("generate_report", generate_report_node)
 
     builder.add_edge(START, "fetch_jobs")
-    builder.add_edge("fetch_jobs", "analyze_jobs")
+    builder.add_conditional_edges(
+        "fetch_jobs",
+        should_retry_or_proceed,
+        {
+            "retry": "retry_or_relax",
+            "analyze": "analyze_jobs",
+            "report": "generate_report",
+        },
+    )
+    builder.add_edge("retry_or_relax", "fetch_jobs")
     builder.add_edge("analyze_jobs", "generate_report")
     builder.add_edge("generate_report", END)
 
