@@ -48,3 +48,22 @@ $env:PYTHONPATH = "src"
 ```powershell
 .\.venv\Scripts\pytest.exe -v
 ```
+
+## Web UI (FastAPI + TypeScript Frontend)
+
+1. Start the FastAPI backend (port `8000`):
+
+```powershell
+$env:PYTHONPATH = "src"
+.\.venv\Scripts\uvicorn.exe job_agent.api:app --reload --port 8000
+```
+
+2. In a second terminal, install frontend dependencies (first time only) and start the Vite TypeScript dev server (port `5173`):
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+3. Open `http://localhost:5173` in your browser.
