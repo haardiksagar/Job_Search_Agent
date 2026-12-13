@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/api/client.ts","./src/components/interruptreviewcard.tsx","./src/components/joblist.tsx","./src/components/salarystatscard.tsx","./src/components/searchform.tsx","./src/components/skillschart.tsx","./src/types/jobagent.ts"],"version":"5.9.3"}
