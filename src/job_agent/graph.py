@@ -6,6 +6,7 @@ import time
 from typing import Any, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 
 from job_agent.config import DEFAULT_CONFIG
 from job_agent.tools import search_remotive_jobs
@@ -55,18 +56,64 @@ def retry_or_relax_node(state: JobSearchState) -> dict[str, Any]:
     return updates
 
 
-def should_retry_or_proceed(state: JobSearchState) -> Literal["retry", "analyze", "report"]:
+def should_retry_or_proceed(state: JobSearchState) -> Literal["retry", "human_review", "report"]:
     """Conditional edge router after fetch_jobs."""
     jobs = state.get("raw_jobs") or []
     error = state.get("error")
     if jobs and not error:
-        return "analyze"
+        return "human_review"
 
     retry_count = state.get("retry_count", 0)
     max_retries = state.get("max_retries", DEFAULT_CONFIG.max_retries)
     if retry_count < max_retries:
         return "retry"
     return "report"
+
+
+def human_review_node(state: JobSearchState) -> Command[Literal["analyze_jobs", "fetch_jobs", "generate_report"]]:
+    """Pause execution with interrupt() so the user can approve or refine the search."""
+    jobs = state.get("raw_jobs") or []
+    decision = interrupt(
+        {
+            "message": f"Found {len(jobs)} jobs for '{state.get('search', 'python')}'. Approve or refine?",
+            "search": state.get("search", "python"),
+            "category": state.get("category"),
+            "jobs_found": len(jobs),
+            "sample_titles": [
+                f"{j.get('title', 'Untitled')} @ {j.get('company_name', 'Unknown')}"
+                for j in jobs[:5]
+            ],
+            "options": ["approve", "refine", "cancel"],
+        }
+    )
+
+    if isinstance(decision, str):
+        action = decision.strip().lower()
+        payload: dict[str, Any] = {}
+    elif isinstance(decision, dict):
+        action = str(decision.get("action", "approve")).strip().lower()
+        payload = decision
+    else:
+        action = "approve"
+        payload = {}
+
+    if action == "refine":
+        updates: dict[str, Any] = {"retry_count": 0, "error": None}
+        if "search" in payload and payload["search"]:
+            updates["search"] = str(payload["search"])
+        if "category" in payload:
+            updates["category"] = payload["category"]
+        if "limit" in payload and payload["limit"]:
+            updates["limit"] = int(payload["limit"])
+        return Command(goto="fetch_jobs", update=updates)
+
+    if action == "cancel":
+        return Command(
+            goto="generate_report",
+            update={"error": "Search cancelled by user during review."},
+        )
+
+    return Command(goto="analyze_jobs")
 
 
 def analyze_jobs_node(state: JobSearchState) -> dict[str, Any]:
@@ -119,6 +166,7 @@ def build_graph():
     builder = StateGraph(JobSearchState)
     builder.add_node("fetch_jobs", fetch_jobs_node)
     builder.add_node("retry_or_relax", retry_or_relax_node)
+    builder.add_node("human_review", human_review_node)
     builder.add_node("analyze_jobs", analyze_jobs_node)
     builder.add_node("generate_report", generate_report_node)
 
@@ -128,7 +176,7 @@ def build_graph():
         should_retry_or_proceed,
         {
             "retry": "retry_or_relax",
-            "analyze": "analyze_jobs",
+            "human_review": "human_review",
             "report": "generate_report",
         },
     )
