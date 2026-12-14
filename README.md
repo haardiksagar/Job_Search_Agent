@@ -14,6 +14,31 @@ A modular Job Search Agent built with **Python**, **LangChain**, **LangGraph**, 
 - **Salary & Skill Analysis** (`src/job_agent/analysis.py`): Parses free-text salary ranges into min/max/mean/median stats and extracts skill frequencies across tags, titles, and descriptions.
 - **Pydantic Validation & Reporting** (`src/job_agent/models.py`, `src/job_agent/report.py`): Strict Pydantic v2 schemas and Markdown report generation with Remotive attribution links.
 
+## Workflow
+
+```mermaid
+flowchart TD
+    A["User Request (React UI / CLI)"] --> B["START -> assess_clarity_node"]
+    B --> C{"route_after_clarity"}
+
+    C -- "GROQ_API_KEY missing / error" --> H["generate_report_node"]
+    C -- "is_clear = False (ambiguous)" --> D["clarify_user_node: interrupt()"]
+    D -- "Command(resume=answer)" --> E["fetch_jobs_node (Groq bind_tools)"]
+    D -- "action = cancel" --> H
+
+    C -- "is_clear = True (clear)" --> E
+    E --> F{"should_retry_or_proceed"}
+
+    F -- "Too few jobs or error (retry < 2)" --> G["broaden_search_node (relax category)"]
+    G --> E
+
+    F -- "Enough jobs (or retries exhausted)" --> I["analyze_jobs_node (Pydantic + stats)"]
+    F -- "0 jobs after retries / fatal error" --> H
+
+    I --> H["generate_report_node (Groq MarketBrief + Markdown)"]
+    H --> J["END -> JSON & Markdown Output"]
+```
+
 ## Setup
 
 ```powershell
