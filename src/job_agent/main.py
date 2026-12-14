@@ -13,27 +13,15 @@ from job_agent.graph import build_graph, make_thread_config
 
 def _prompt_user_for_interrupt(payload: dict[str, Any]) -> dict[str, Any]:
     """Prompt the user in the terminal when the graph hits interrupt()."""
-    print("\n--- Human Review Required ---")
-    print(payload.get("message", "Review search results"))
-    for title in payload.get("sample_titles", []):
-        print(f"  * {title}")
+    print("\n--- Clarification Needed ---")
+    print(payload.get("message", "Please clarify your hiring request:"))
+    for idx, q in enumerate(payload.get("questions", []), start=1):
+        print(f"  {idx}. {q}")
 
-    while True:
-        choice = input("\nAction ([a]pprove / [r]efine / [c]ancel): ").strip().lower()
-        if choice in ("a", "approve", ""):
-            return {"action": "approve"}
-        if choice in ("c", "cancel"):
-            return {"action": "cancel"}
-        if choice in ("r", "refine"):
-            new_search = input("New search keyword (leave blank to keep current): ").strip()
-            new_category = input("New category slug (leave blank to clear/keep): ").strip()
-            resume_data: dict[str, Any] = {"action": "refine"}
-            if new_search:
-                resume_data["search"] = new_search
-            if new_category:
-                resume_data["category"] = new_category
-            return resume_data
-        print("Invalid choice. Please enter 'a', 'r', or 'c'.")
+    answer = input("\nYour answer (or type 'cancel' to abort): ").strip()
+    if answer.lower() == "cancel":
+        return {"action": "cancel"}
+    return {"action": "clarify", "answer": answer}
 
 
 def run_cli(

@@ -36,6 +36,7 @@ class SearchRequest(BaseModel):
     """Request payload to start a new job search graph run."""
 
     search: str = Field(default="python", min_length=1)
+    location: str | None = None
     category: str | None = None
     limit: int = Field(default=20, ge=1, le=100)
     thread_id: str | None = None
@@ -45,8 +46,10 @@ class ResumeRequest(BaseModel):
     """Request payload to resume an interrupted job search thread."""
 
     thread_id: str = Field(..., min_length=1)
-    action: Literal["approve", "refine", "cancel"] = "approve"
+    action: Literal["clarify", "approve", "refine", "cancel"] = "clarify"
+    answer: str | None = None
     search: str | None = None
+    location: str | None = None
     category: str | None = None
     limit: int | None = Field(default=None, ge=1, le=100)
 
@@ -103,6 +106,7 @@ def start_search(req: SearchRequest) -> SearchResponse:
     config = make_thread_config(thread_id)
     initial_state: dict[str, Any] = {
         "search": req.search.strip(),
+        "location": req.location.strip() if req.location else None,
         "category": req.category.strip() if req.category else None,
         "limit": req.limit,
         "retry_count": 0,
@@ -116,8 +120,12 @@ def resume_search(req: ResumeRequest) -> SearchResponse:
     """Resume an interrupted LangGraph thread via Command(resume=...)."""
     config = make_thread_config(req.thread_id)
     resume_payload: dict[str, Any] = {"action": req.action}
+    if req.answer:
+        resume_payload["answer"] = req.answer.strip()
     if req.search:
         resume_payload["search"] = req.search.strip()
+    if req.location:
+        resume_payload["location"] = req.location.strip()
     if req.category is not None:
         resume_payload["category"] = req.category.strip() or None
     if req.limit is not None:
