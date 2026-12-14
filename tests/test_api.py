@@ -5,8 +5,61 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from job_agent.api import app
+from job_agent.models import (
+    BriefRecommendations,
+    ClarityAssessment,
+    HiringOutlook,
+    MarketBrief,
+    MarketInsight,
+)
 
 client = TestClient(app)
+
+
+class _FakeStructured:
+    def __init__(self, schema):
+        self.schema = schema
+
+    def invoke(self, _messages):
+        if self.schema is ClarityAssessment:
+            return ClarityAssessment(
+                is_clear=False,
+                questions=["Which developer specialty (backend, frontend, full-stack)?"],
+                reason="Broad role",
+            )
+        return MarketBrief(
+            summary="Competitive market for Senior Python Developers.",
+            insights=[MarketInsight(finding="Python and FastAPI required.", confidence="Low", posting_count=1)],
+            recommendations=BriefRecommendations(
+                suggested_title="Senior Python Developer",
+                salary_band="$120,000 - $140,000",
+                top_skills=["Python", "FastAPI"],
+            ),
+            hiring_outlook=HiringOutlook(rating="Competitive", reason="Steady demand."),
+            run_notes=["Clarified role to Senior Python Developer."],
+        )
+
+
+class _FakeToolBound:
+    def invoke(self, _messages):
+        class _Msg:
+            tool_calls = [
+                {
+                    "name": "search_remotive_jobs",
+                    "args": {"search": "Senior Python Developer", "category": None, "limit": 5},
+                    "id": "call_api_1",
+                }
+            ]
+
+        return _Msg()
+
+
+class _FakeAPILLM:
+    def with_structured_output(self, schema):
+        return _FakeStructured(schema)
+
+    def bind_tools(self, _tools):
+        return _FakeToolBound()
 
 
 def _mock_jobs():
@@ -42,20 +95,28 @@ def test_categories_endpoint():
 
 
 def test_search_and_resume_flow():
-    with patch("job_agent.tools.fetch_jobs", return_value=_mock_jobs()):
+    fake_llm = _FakeAPILLM()
+    with (
+        patch("job_agent.graph.get_groq_llm", return_value=fake_llm),
+        patch("job_agent.tools.fetch_jobs", return_value=_mock_jobs()),
+    ):
         start_resp = client.post(
             "/api/search",
-            json={"search": "python", "limit": 5, "thread_id": "api-test-thread"},
+            json={"search": "Developer", "limit": 5, "thread_id": "api-test-thread"},
         )
         assert start_resp.status_code == 200
         start_data = start_resp.json()
         assert start_data["status"] == "interrupted"
         assert start_data["thread_id"] == "api-test-thread"
-        assert start_data["interrupt_payload"]["jobs_found"] == 1
+        assert start_data["interrupt_payload"]["type"] == "clarify"
 
         resume_resp = client.post(
             "/api/search/resume",
-            json={"thread_id": "api-test-thread", "action": "approve"},
+            json={
+                "thread_id": "api-test-thread",
+                "action": "clarify",
+                "search": "Senior Python Developer",
+            },
         )
         assert resume_resp.status_code == 200
         resume_data = resume_resp.json()
