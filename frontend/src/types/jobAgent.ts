@@ -45,11 +45,14 @@ export interface JobSearchReport {
 }
 
 export interface InterruptPayload {
+  type?: "clarify" | "review";
   message: string;
   search: string;
+  location?: string | null;
   category: string | null;
-  jobs_found: number;
-  sample_titles: string[];
+  questions?: string[];
+  jobs_found?: number;
+  sample_titles?: string[];
   options: string[];
 }
 
@@ -75,8 +78,10 @@ export interface SearchRequestPayload {
 
 export interface ResumeRequestPayload {
   thread_id: string;
-  action: "approve" | "refine" | "cancel";
+  action: "clarify" | "approve" | "refine" | "cancel";
+  answer?: string;
   search?: string;
+  location?: string | null;
   category?: string | null;
   limit?: number;
 }

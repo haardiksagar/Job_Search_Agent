@@ -35,9 +35,10 @@ export function App() {
   };
 
   const handleResume = async (
-    action: "approve" | "refine" | "cancel",
+    action: "clarify" | "approve" | "refine" | "cancel",
     search?: string,
-    category?: string | null
+    category?: string | null,
+    answer?: string
   ) => {
     if (!response?.thread_id) return;
     setLoading(true);
@@ -46,6 +47,7 @@ export function App() {
       const res = await resumeSearch({
         thread_id: response.thread_id,
         action,
+        answer,
         search,
         category,
       });
@@ -93,6 +95,7 @@ export function App() {
           payload={response.interrupt_payload}
           categories={categories}
           loading={loading}
+          onClarify={(answer, search, category) => handleResume("clarify", search, category, answer)}
           onApprove={() => handleResume("approve")}
           onRefine={(search, category) => handleResume("refine", search, category)}
           onCancel={() => handleResume("cancel")}
