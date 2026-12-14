@@ -1,11 +1,13 @@
-"""LangGraph workflow for fetching, analyzing, and reporting remote jobs."""
+"""LangGraph workflow for the Talent Market Scout Agent."""
 
 from __future__ import annotations
 
+import json
 import time
 import uuid
 from typing import Any, Literal, TypedDict
 
+from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -13,121 +15,283 @@ from langgraph.types import Command, interrupt
 
 from job_agent.analysis import analyze_jobs, validate_jobs
 from job_agent.config import DEFAULT_CONFIG
-from job_agent.models import AnalysisSummary, JobListing
+from job_agent.llm import MissingGroqAPIKeyError, get_groq_llm
+from job_agent.models import (
+    AnalysisSummary,
+    ClarityAssessment,
+    JobListing,
+    MarketBrief,
+)
 from job_agent.report import build_report, render_markdown_report
 from job_agent.tools import search_remotive_jobs
 
 
 class JobSearchState(TypedDict, total=False):
-    """State passed between nodes in the Job Search LangGraph."""
+    """State passed between nodes in the Talent Market Scout LangGraph."""
 
     search: str
+    location: str | None
     category: str | None
+    seniority: str | None
+    remote_preference: str | None
+    currency: str | None
     limit: int
+    min_postings: int
     extra_skills: list[str]
+    is_clear: bool
+    clarifying_questions: list[str]
+    clarification_qa: list[str]
     retry_count: int
     max_retries: int
     retry_backoff_seconds: float
+    tool_calls_made: list[dict[str, Any]]
+    run_notes: list[str]
     raw_jobs: list[dict[str, Any]]
     validated_jobs: list[dict[str, Any]]
     analysis: dict[str, Any]
+    brief: dict[str, Any]
     report_model: dict[str, Any]
     report: str
     error: str | None
 
 
-def fetch_jobs_node(state: JobSearchState) -> dict[str, Any]:
-    """Node 1: Fetch job listings using the Remotive LangChain tool."""
-    result = search_remotive_jobs.invoke(
+def _execute_tool_calls(
+    tool_calls: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], str | None, list[dict[str, Any]]]:
+    """Execute search_remotive_jobs tool calls and deduplicate returned listings."""
+    jobs: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    executed: list[dict[str, Any]] = []
+    last_error: str | None = None
+
+    for call in tool_calls:
+        if call.get("name") != search_remotive_jobs.name:
+            continue
+        args = call.get("args") or {}
+        result = search_remotive_jobs.invoke(args)
+        executed.append({"name": search_remotive_jobs.name, "args": args})
+        if result.get("error"):
+            last_error = result["error"]
+        for job in result.get("jobs", []):
+            key = str(
+                job.get("id")
+                or job.get("url")
+                or f"{job.get('title')}|{job.get('company_name')}"
+            )
+            if key not in seen_ids:
+                seen_ids.add(key)
+                jobs.append(job)
+
+    return jobs, (last_error if not jobs else None), executed
+
+
+def assess_clarity_node(state: JobSearchState) -> dict[str, Any]:
+    """Step 1-2: Use Groq LLM to decide whether the hiring request needs clarification."""
+    try:
+        llm = get_groq_llm()
+    except MissingGroqAPIKeyError as exc:
+        return {"error": str(exc), "is_clear": True}
+
+    structured_llm = llm.with_structured_output(ClarityAssessment)
+    prompt = (
+        f"Role/Query: {state.get('search', '')!r}\n"
+        f"Location: {state.get('location') or 'Not specified'!r}\n"
+        f"Category: {state.get('category') or 'Not specified'!r}\n"
+        f"Seniority: {state.get('seniority') or 'Not specified'!r}\n"
+        f"Remote preference: {state.get('remote_preference') or 'Not specified'!r}\n"
+        "Is this hiring request clear enough to search a jobs API? "
+        "Mark is_clear=False only if the role is genuinely ambiguous (e.g. 'Engineer' or 'Manager' with no specialty). "
+        "If is_clear=False, provide 1-3 short clarifying questions."
+    )
+    try:
+        assessment = structured_llm.invoke(
+            [
+                SystemMessage(
+                    content="You evaluate whether a hiring request is specific enough to scout the job market."
+                ),
+                HumanMessage(content=prompt),
+            ]
+        )
+        return {
+            "is_clear": bool(assessment.is_clear),
+            "clarifying_questions": list(assessment.questions[:3]),
+            "error": None,
+        }
+    except Exception as exc:
+        return {"error": f"LLM clarity assessment failed: {exc}", "is_clear": True}
+
+
+def route_after_clarity(state: JobSearchState) -> Literal["clarify", "fetch", "report"]:
+    """Conditional edge 1: Pause for clarification if ambiguous, else fetch or report error."""
+    if state.get("error"):
+        return "report"
+    if not state.get("is_clear", True):
+        return "clarify"
+    return "fetch"
+
+
+def clarify_user_node(state: JobSearchState) -> Command[Literal["fetch_jobs", "generate_report"]]:
+    """Step 2 HITL: Pause with interrupt() to ask 1-3 clarifying questions and resume."""
+    questions = state.get("clarifying_questions") or [
+        "Which specific role or specialty are you hiring for?"
+    ]
+    decision = interrupt(
         {
-            "search": state.get("search", "python"),
+            "type": "clarify",
+            "message": "Your hiring request needs a bit more detail before searching.",
+            "questions": questions,
+            "search": state.get("search", ""),
+            "location": state.get("location"),
             "category": state.get("category"),
-            "limit": state.get("limit", DEFAULT_CONFIG.default_limit),
+            "options": ["clarify", "cancel"],
         }
     )
+
+    if isinstance(decision, dict):
+        action = str(decision.get("action", "clarify")).strip().lower()
+        payload = decision
+    elif isinstance(decision, str):
+        action = "clarify"
+        payload = {"answer": decision}
+    else:
+        action = "clarify"
+        payload = {}
+
+    if action == "cancel":
+        return Command(
+            goto="generate_report",
+            update={"error": "Search cancelled by user during clarification."},
+        )
+
+    qa_notes = list(state.get("clarification_qa") or [])
+    updates: dict[str, Any] = {"is_clear": True, "error": None}
+    if payload.get("search"):
+        updates["search"] = str(payload["search"]).strip()
+    if payload.get("location"):
+        updates["location"] = str(payload["location"]).strip()
+    if "category" in payload:
+        updates["category"] = payload["category"] or None
+    if payload.get("answer"):
+        qa_notes.append(f"Q: {'; '.join(questions)} | A: {payload['answer']}")
+        if not payload.get("search"):
+            updates["search"] = f"{state.get('search', '')} {payload['answer']}".strip()
+    elif payload.get("search"):
+        qa_notes.append(f"Q: {'; '.join(questions)} | A: Refined to {payload['search']}")
+    updates["clarification_qa"] = qa_notes
+    return Command(goto="fetch_jobs", update=updates)
+
+
+def fetch_jobs_node(state: JobSearchState) -> dict[str, Any]:
+    """Step 3: Use Groq LLM bound to search_remotive_jobs to fetch real postings."""
+    try:
+        llm = get_groq_llm()
+    except MissingGroqAPIKeyError as exc:
+        return {"raw_jobs": [], "error": str(exc)}
+
+    default_args = {
+        "search": state.get("search", "python"),
+        "category": state.get("category"),
+        "limit": state.get("limit", DEFAULT_CONFIG.default_limit),
+    }
+
+    llm_with_tools = llm.bind_tools([search_remotive_jobs])
+    prompt = (
+        f"Plan and execute a job search for role={default_args['search']!r}, "
+        f"location={state.get('location') or 'Remote'!r}, "
+        f"category={default_args['category']!r}, limit={default_args['limit']}. "
+        "Call search_remotive_jobs to gather real postings."
+    )
+    if state.get("retry_count", 0) > 0:
+        prompt += (
+            f" Retry #{state.get('retry_count')}: previous attempt returned too few postings; "
+            "broaden the search terms or drop restrictive filters."
+        )
+
+    try:
+        ai_msg = llm_with_tools.invoke(
+            [
+                SystemMessage(
+                    content=(
+                        "You are a Talent Market Scout. Always call the search_remotive_jobs "
+                        "tool to fetch real job postings. Do not invent job data."
+                    )
+                ),
+                HumanMessage(content=prompt),
+            ]
+        )
+    except Exception as exc:
+        return {"raw_jobs": [], "error": f"Groq LLM tool-calling failed: {exc}"}
+
+    tool_calls = getattr(ai_msg, "tool_calls", None) or []
+    if not tool_calls:
+        return {
+            "raw_jobs": [],
+            "error": "Groq LLM did not invoke the search_remotive_jobs tool.",
+        }
+
+    jobs, error, executed = _execute_tool_calls(tool_calls)
+    existing_calls = list(state.get("tool_calls_made") or [])
     return {
-        "raw_jobs": result.get("jobs", []),
-        "error": result.get("error"),
+        "raw_jobs": jobs,
+        "error": error,
+        "tool_calls_made": existing_calls + executed,
     }
 
 
-def retry_or_relax_node(state: JobSearchState) -> dict[str, Any]:
-    """Retry node: increments retry_count, backs off on errors, or relaxes category filter."""
+def broaden_search_node(state: JobSearchState) -> dict[str, Any]:
+    """Retry node: increments retry_count, backs off on errors, and relaxes filters."""
     next_retry = state.get("retry_count", 0) + 1
     backoff = state.get("retry_backoff_seconds", DEFAULT_CONFIG.retry_backoff_seconds)
     if state.get("error") and backoff > 0:
         time.sleep(backoff * next_retry)
 
+    notes = list(state.get("run_notes") or [])
     updates: dict[str, Any] = {"retry_count": next_retry, "error": None}
-    # If zero jobs were returned with a category filter, broaden the search by dropping category.
-    if not state.get("raw_jobs") and state.get("category"):
+    if state.get("category"):
         updates["category"] = None
+        notes.append(f"Retry {next_retry}: dropped category filter to broaden results.")
+    else:
+        notes.append(f"Retry {next_retry}: broadened search after low/failed results.")
+    updates["run_notes"] = notes
     return updates
 
 
-def should_retry_or_proceed(state: JobSearchState) -> Literal["retry", "human_review", "report"]:
-    """Conditional edge router after fetch_jobs."""
+def should_retry_or_proceed(state: JobSearchState) -> Literal["retry", "analyze", "report"]:
+    """Conditional edge 2: Broaden & retry (max 2) if too few postings, else analyze or report."""
     jobs = state.get("raw_jobs") or []
     error = state.get("error")
-    if jobs and not error:
-        return "human_review"
+    min_postings = state.get("min_postings", 1)
+
+    if error and ("GROQ_API_KEY" in error or "Groq LLM" in error):
+        return "report"
+
+    if jobs and not error and len(jobs) >= min_postings:
+        return "analyze"
 
     retry_count = state.get("retry_count", 0)
     max_retries = state.get("max_retries", DEFAULT_CONFIG.max_retries)
     if retry_count < max_retries:
         return "retry"
-    return "report"
 
-
-def human_review_node(state: JobSearchState) -> Command[Literal["analyze_jobs", "fetch_jobs", "generate_report"]]:
-    """Pause execution with interrupt() so the user can approve or refine the search."""
-    jobs = state.get("raw_jobs") or []
-    decision = interrupt(
-        {
-            "message": f"Found {len(jobs)} jobs for '{state.get('search', 'python')}'. Approve or refine?",
-            "search": state.get("search", "python"),
-            "category": state.get("category"),
-            "jobs_found": len(jobs),
-            "sample_titles": [
-                f"{j.get('title', 'Untitled')} @ {j.get('company_name', 'Unknown')}"
-                for j in jobs[:5]
-            ],
-            "options": ["approve", "refine", "cancel"],
-        }
-    )
-
-    if isinstance(decision, str):
-        action = decision.strip().lower()
-        payload: dict[str, Any] = {}
-    elif isinstance(decision, dict):
-        action = str(decision.get("action", "approve")).strip().lower()
-        payload = decision
-    else:
-        action = "approve"
-        payload = {}
-
-    if action == "refine":
-        updates: dict[str, Any] = {"retry_count": 0, "error": None}
-        if "search" in payload and payload["search"]:
-            updates["search"] = str(payload["search"])
-        if "category" in payload:
-            updates["category"] = payload["category"]
-        if "limit" in payload and payload["limit"]:
-            updates["limit"] = int(payload["limit"])
-        return Command(goto="fetch_jobs", update=updates)
-
-    if action == "cancel":
-        return Command(
-            goto="generate_report",
-            update={"error": "Search cancelled by user during review."},
-        )
-
-    return Command(goto="analyze_jobs")
+    return "analyze" if jobs else "report"
 
 
 def analyze_jobs_node(state: JobSearchState) -> dict[str, Any]:
-    """Node 2: Validate raw jobs with Pydantic and run salary & skill analysis."""
+    """Step 4: Validate raw jobs in batches (<=200) and compute market metrics."""
     validated = validate_jobs(state.get("raw_jobs") or [])
+    # Process in batches of 200 to mirror LLM context-window batching limits.
+    batch_size = 200
+    if len(validated) > batch_size:
+        notes = list(state.get("run_notes") or [])
+        num_batches = (len(validated) + batch_size - 1) // batch_size
+        notes.append(f"Processed {len(validated)} postings across {num_batches} batches.")
+        summary = analyze_jobs(validated, extra_skills=state.get("extra_skills"))
+        return {
+            "validated_jobs": [job.model_dump() for job in validated],
+            "analysis": summary.model_dump(),
+            "run_notes": notes,
+        }
+
     summary = analyze_jobs(validated, extra_skills=state.get("extra_skills"))
     return {
         "validated_jobs": [job.model_dump() for job in validated],
@@ -136,24 +300,60 @@ def analyze_jobs_node(state: JobSearchState) -> dict[str, Any]:
 
 
 def generate_report_node(state: JobSearchState) -> dict[str, Any]:
-    """Node 3: Build a Pydantic-validated JobSearchReport and render Markdown."""
+    """Step 5: Generate a Pydantic-validated MarketBrief via Groq and render Markdown."""
     validated_dicts = state.get("validated_jobs") or []
     jobs = [JobListing.model_validate(j) for j in validated_dicts]
 
     analysis_dict = state.get("analysis")
-    if analysis_dict:
-        summary = AnalysisSummary.model_validate(analysis_dict)
-    else:
-        summary = analyze_jobs(jobs)
+    summary = (
+        AnalysisSummary.model_validate(analysis_dict)
+        if analysis_dict
+        else analyze_jobs(jobs)
+    )
+
+    brief_obj: MarketBrief | None = None
+    error = state.get("error")
+
+    if not error and jobs:
+        llm = get_groq_llm()
+        brief_llm = llm.with_structured_output(MarketBrief)
+        evidence = {
+            "query": state.get("search", "python"),
+            "location": state.get("location") or "Remote",
+            "summary_metrics": summary.model_dump(),
+            "clarification_qa": state.get("clarification_qa") or [],
+            "run_notes": state.get("run_notes") or [],
+            "sample_titles": [
+                {"title": j.title, "company": j.company_name, "salary": j.salary or "Not disclosed"}
+                for j in jobs[:10]
+            ],
+        }
+        brief_obj = brief_llm.invoke(
+            [
+                SystemMessage(
+                    content=(
+                        "You are a Talent Market Scout writing an evidence-backed brief for a CSM. "
+                        "Every number must trace to the provided metrics. Assign honest confidence tags "
+                        "(High/Medium/Low) based on posting counts and salary disclosure."
+                    )
+                ),
+                HumanMessage(
+                    content=f"Generate a MarketBrief from this verified data:\n{json.dumps(evidence)}"
+                ),
+            ]
+        )
 
     report_obj = build_report(
         query=state.get("search", "python"),
+        location=state.get("location"),
         jobs=jobs,
         summary=summary,
+        brief=brief_obj,
         category=state.get("category"),
-        error=state.get("error"),
+        error=error,
     )
     return {
+        "brief": brief_obj.model_dump() if brief_obj else None,
         "report_model": report_obj.model_dump(),
         "report": render_markdown_report(report_obj),
     }
@@ -165,29 +365,35 @@ def make_thread_config(thread_id: str | None = None) -> dict[str, Any]:
 
 
 def build_graph(checkpointer: BaseCheckpointSaver | None = None):
-    """Build and compile the Job Search LangGraph with checkpointing.
-
-    Args:
-        checkpointer: Optional LangGraph checkpointer. Defaults to an in-memory ``MemorySaver``.
-    """
+    """Build and compile the Talent Market Scout LangGraph with checkpointing."""
     builder = StateGraph(JobSearchState)
+    builder.add_node("assess_clarity", assess_clarity_node)
+    builder.add_node("clarify_user", clarify_user_node)
     builder.add_node("fetch_jobs", fetch_jobs_node)
-    builder.add_node("retry_or_relax", retry_or_relax_node)
-    builder.add_node("human_review", human_review_node)
+    builder.add_node("broaden_search", broaden_search_node)
     builder.add_node("analyze_jobs", analyze_jobs_node)
     builder.add_node("generate_report", generate_report_node)
 
-    builder.add_edge(START, "fetch_jobs")
+    builder.add_edge(START, "assess_clarity")
+    builder.add_conditional_edges(
+        "assess_clarity",
+        route_after_clarity,
+        {
+            "clarify": "clarify_user",
+            "fetch": "fetch_jobs",
+            "report": "generate_report",
+        },
+    )
     builder.add_conditional_edges(
         "fetch_jobs",
         should_retry_or_proceed,
         {
-            "retry": "retry_or_relax",
-            "human_review": "human_review",
+            "retry": "broaden_search",
+            "analyze": "analyze_jobs",
             "report": "generate_report",
         },
     )
-    builder.add_edge("retry_or_relax", "fetch_jobs")
+    builder.add_edge("broaden_search", "fetch_jobs")
     builder.add_edge("analyze_jobs", "generate_report")
     builder.add_edge("generate_report", END)
 

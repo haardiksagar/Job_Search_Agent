@@ -18,7 +18,7 @@ class SearchRemotiveJobsInput(BaseModel):
     """Input schema for the Remotive job search tool."""
 
     search: str = Field(
-        default="python",
+        default="python",#if the user doesn't type anything so python be default will type "python"(this could be anything like "Java") in the search bar
         description="Keyword to search in job titles and descriptions (e.g. 'python', 'langgraph').",
     )
     category: str | None = Field(
