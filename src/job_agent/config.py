@@ -13,6 +13,8 @@ class RemotiveConfig:
     default_limit: int = 20
     max_retries: int = 2
     retry_backoff_seconds: float = 1.5
+    groq_base_url: str = "https://api.groq.com/openai/v1"
+    groq_model: str = "openai/gpt-oss-120b"
 
 
 DEFAULT_CONFIG = RemotiveConfig()
