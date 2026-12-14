@@ -57,8 +57,35 @@ def validate_jobs(raw_jobs: list[dict[str, Any]]) -> list[JobListing]:
     return validated
 
 
+SKILL_ALIASES: dict[str, str] = {
+    "postgres": "PostgreSQL",
+    "postgresql": "PostgreSQL",
+    "js": "JavaScript",
+    "ts": "TypeScript",
+    "k8s": "Kubernetes",
+    "py": "Python",
+    "node": "Node.js",
+    "nodejs": "Node.js",
+}
+
+
+def _canonical_skill(name: str) -> str:
+    cleaned = name.strip()
+    return SKILL_ALIASES.get(cleaned.lower(), cleaned)
+
+
+def _percentile(sorted_vals: list[float], pct: float) -> float:
+    if len(sorted_vals) == 1:
+        return sorted_vals[0]
+    idx = (len(sorted_vals) - 1) * pct
+    low = int(idx)
+    high = min(low + 1, len(sorted_vals) - 1)
+    frac = idx - low
+    return sorted_vals[low] + (sorted_vals[high] - sorted_vals[low]) * frac
+
+
 def analyze_salaries(jobs: list[JobListing]) -> SalaryStats:
-    """Compute salary statistics across jobs with disclosed annual salaries."""
+    """Compute salary statistics (including middle 50% IQR) across jobs with disclosed annual salaries."""
     mins: list[float] = []
     maxs: list[float] = []
     midpoints: list[float] = []
@@ -70,14 +97,19 @@ def analyze_salaries(jobs: list[JobListing]) -> SalaryStats:
             midpoints.append((job.salary_min + job.salary_max) / 2.0)
 
     if not midpoints:
-        return SalaryStats(disclosed_count=0)
+        return SalaryStats(disclosed_count=0, disclosed_share=0.0)
 
+    sorted_mids = sorted(midpoints)
+    total = len(jobs) or 1
     return SalaryStats(
         disclosed_count=len(midpoints),
+        disclosed_share=round((len(midpoints) / total) * 100.0, 1),
         min_salary=round(min(mins), 2),
         max_salary=round(max(maxs), 2),
         mean_salary=round(statistics.mean(midpoints), 2),
         median_salary=round(statistics.median(midpoints), 2),
+        p25_salary=round(_percentile(sorted_mids, 0.25), 2),
+        p75_salary=round(_percentile(sorted_mids, 0.75), 2),
     )
 
 
@@ -116,13 +148,13 @@ def analyze_skills(
         # Also count Remotive-provided tags not already matched by canonical skill names.
         matched_lower = {m.lower() for m in matched_in_job}
         for tag in job.tags:
-            tag_clean = tag.strip()
+            tag_clean = _canonical_skill(tag)
             if tag_clean and tag_clean.lower() not in matched_lower:
                 matched_in_job.add(tag_clean)
                 matched_lower.add(tag_clean.lower())
 
         for skill in matched_in_job:
-            counts[skill] += 1
+            counts[_canonical_skill(skill)] += 1
 
     total = len(jobs)
     return [
@@ -140,11 +172,13 @@ def analyze_jobs(
     extra_skills: list[str] | None = None,
     top_n: int = 10,
 ) -> AnalysisSummary:
-    """Run full salary and skill analysis on validated job listings."""
-    companies = {j.company_name for j in jobs if j.company_name}
+    """Run full salary, employer, and skill analysis on validated job listings."""
+    company_counts = Counter(j.company_name for j in jobs if j.company_name and j.company_name != "Unknown")
+    top_employers = [f"{name} ({count})" for name, count in company_counts.most_common(5)]
     return AnalysisSummary(
         total_jobs=len(jobs),
-        unique_companies=len(companies),
+        unique_companies=len(company_counts) if company_counts else len({j.company_name for j in jobs if j.company_name}),
+        top_employers=top_employers,
         salary_stats=analyze_salaries(jobs),
         top_skills=analyze_skills(jobs, extra_skills=extra_skills, top_n=top_n),
     )
