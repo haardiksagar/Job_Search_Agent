@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from job_agent.models import AnalysisSummary, JobListing, JobSearchReport
+from job_agent.models import AnalysisSummary, JobListing, JobSearchReport, MarketBrief
 
 
 def build_report(
@@ -10,13 +10,17 @@ def build_report(
     jobs: list[JobListing],
     summary: AnalysisSummary,
     category: str | None = None,
+    location: str | None = None,
+    brief: MarketBrief | None = None,
     error: str | None = None,
 ) -> JobSearchReport:
     """Create a validated JobSearchReport model."""
     return JobSearchReport(
         query=query,
         category=category,
+        location=location,
         summary=summary,
+        brief=brief,
         jobs=jobs,
         error=error,
     )
@@ -36,6 +40,39 @@ def render_markdown_report(report: JobSearchReport, max_listings: int = 10) -> s
     if report.error:
         lines.extend(["## Error", "", report.error, ""])
         return "\n".join(lines)
+
+    if report.brief:
+        b = report.brief
+        lines.extend(
+            [
+                "## Market Brief",
+                "",
+                b.summary,
+                "",
+                f"**Hiring Outlook:** `{b.hiring_outlook.rating}` — {b.hiring_outlook.reason}",
+                "",
+                "### Key Insights",
+                "",
+            ]
+        )
+        for ins in b.insights:
+            lines.append(f"- **[{ins.confidence}]** ({ins.posting_count} postings) {ins.finding}")
+        lines.extend(
+            [
+                "",
+                "### Recommendations",
+                "",
+                f"- **Suggested Title:** {b.recommendations.suggested_title}",
+                f"- **Salary Band:** {b.recommendations.salary_band}",
+                f"- **Lead Skills:** {', '.join(b.recommendations.top_skills) if b.recommendations.top_skills else 'N/A'}",
+                "",
+            ]
+        )
+        if b.run_notes:
+            lines.extend(["### Run Notes", ""])
+            for note in b.run_notes:
+                lines.append(f"- {note}")
+            lines.append("")
 
     summary = report.summary
     lines.extend(
