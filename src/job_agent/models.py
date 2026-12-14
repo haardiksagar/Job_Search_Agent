@@ -5,7 +5,7 @@ from __future__ import annotations
 import html
 import re
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -93,10 +93,13 @@ class SalaryStats(BaseModel):
     """Aggregated salary statistics across analyzed jobs."""
 
     disclosed_count: int = 0
+    disclosed_share: float = 0.0
     min_salary: float | None = None
     max_salary: float | None = None
     mean_salary: float | None = None
     median_salary: float | None = None
+    p25_salary: float | None = None
+    p75_salary: float | None = None
 
 
 class SkillFrequency(BaseModel):
@@ -112,8 +115,56 @@ class AnalysisSummary(BaseModel):
 
     total_jobs: int = 0
     unique_companies: int = 0
+    top_employers: list[str] = Field(default_factory=list)
     salary_stats: SalaryStats = Field(default_factory=SalaryStats)
     top_skills: list[SkillFrequency] = Field(default_factory=list)
+
+
+class ClarityAssessment(BaseModel):
+    """Structured LLM decision on whether a hiring request needs clarification."""
+
+    is_clear: bool = Field(
+        description="True if role and scope/location are specific enough to search; False if ambiguous."
+    )
+    questions: list[str] = Field(
+        default_factory=list,
+        max_length=3,
+        description="1 to 3 short clarifying questions if is_clear is False.",
+    )
+    reason: str = Field(default="", description="Brief reason for the clarity decision.")
+
+
+class MarketInsight(BaseModel):
+    """Single evidence-backed finding in the talent market brief."""
+
+    finding: str
+    confidence: Literal["High", "Medium", "Low"]
+    posting_count: int = Field(ge=0)
+
+
+class BriefRecommendations(BaseModel):
+    """Actionable hiring recommendations for the client."""
+
+    suggested_title: str
+    salary_band: str
+    top_skills: list[str] = Field(default_factory=list)
+
+
+class HiringOutlook(BaseModel):
+    """Overall market difficulty assessment."""
+
+    rating: Literal["Favourable", "Competitive", "Hard to fill"]
+    reason: str
+
+
+class MarketBrief(BaseModel):
+    """LLM-generated structured market brief (Pydantic-enforced)."""
+
+    summary: str = Field(description="2-3 sentences on the market for this role and location.")
+    insights: list[MarketInsight] = Field(default_factory=list)
+    recommendations: BriefRecommendations
+    hiring_outlook: HiringOutlook
+    run_notes: list[str] = Field(default_factory=list)
 
 
 class JobSearchReport(BaseModel):
@@ -121,9 +172,11 @@ class JobSearchReport(BaseModel):
 
     query: str
     category: str | None = None
+    location: str | None = None
     generated_at: str = Field(
         default_factory=lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
     )
     summary: AnalysisSummary
+    brief: MarketBrief | None = None
     jobs: list[JobListing] = Field(default_factory=list)
     error: str | None = None
