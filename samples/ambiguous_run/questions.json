@@ -1,0 +1,16 @@
+{
+  "type": "clarify",
+  "message": "Your hiring request needs a bit more detail before searching.",
+  "questions": [
+    "What specific engineering discipline are you hiring for (e.g., software, mechanical, civil)?",
+    "What seniority level is required (e.g., junior, mid, senior)?",
+    "Do you have a remote work preference or on\u2011site requirement?"
+  ],
+  "search": "Engineer",
+  "location": "Texas",
+  "category": null,
+  "options": [
+    "clarify",
+    "cancel"
+  ]
+}
