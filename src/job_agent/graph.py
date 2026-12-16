@@ -27,14 +27,19 @@ from job_agent.tools import search_remotive_jobs
 
 
 class JobSearchState(TypedDict, total=False):
+    """total=False: Means not all keys have to be provided at the start. 
+    When you start a search, you might only pass {"search": "python"}, 
+    and later nodes will fill in the remaining keys (raw_jobs, analysis, 
+    report, etc.) as the graph runs."""
+
     """State passed between nodes in the Talent Market Scout LangGraph."""
 
     search: str
-    location: str | None
-    category: str | None
-    seniority: str | None
-    remote_preference: str | None
-    currency: str | None
+    location: str | None #Optional
+    category: str | None #Optional
+    seniority: str | None #Optional
+    remote_preference: str | None #Optional
+    currency: str | None #Optional
     limit: int
     min_postings: int
     extra_skills: list[str]
