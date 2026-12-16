@@ -17,4 +17,4 @@ class RemotiveConfig:
     groq_model: str = "openai/gpt-oss-120b"
 
 
-DEFAULT_CONFIG = RemotiveConfig()
+DEFAULT_CONFIG = RemotiveConfig() #object creation
