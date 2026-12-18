@@ -187,11 +187,11 @@ def clarify_user_node(state: JobSearchState) -> Command[Literal["fetch_jobs", "g
         updates["location"] = str(payload["location"]).strip()
     if "category" in payload:
         updates["category"] = payload["category"] or None
-    if payload.get("answer"):
+    if payload.get("answer"):#runs when only a string is passed instead of a dict
         qa_notes.append(f"Q: {'; '.join(questions)} | A: {payload['answer']}")
         if not payload.get("search"):
             updates["search"] = f"{state.get('search', '')} {payload['answer']}".strip()
-    elif payload.get("search"):
+    elif payload.get("search"): #This elif only runs when there is no "answer"
         qa_notes.append(f"Q: {'; '.join(questions)} | A: Refined to {payload['search']}")
     updates["clarification_qa"] = qa_notes
     return Command(goto="fetch_jobs", update=updates)
@@ -210,6 +210,7 @@ def fetch_jobs_node(state: JobSearchState) -> dict[str, Any]:
         "limit": state.get("limit", DEFAULT_CONFIG.default_limit),
     }
 
+    # STEP 1: Build the llm_with_tools
     llm_with_tools = llm.bind_tools([search_remotive_jobs])
     prompt = (
         f"Plan and execute a job search for role={default_args['search']!r}, "
@@ -224,7 +225,7 @@ def fetch_jobs_node(state: JobSearchState) -> dict[str, Any]:
         )
 
     try:
-        ai_msg = llm_with_tools.invoke(
+        ai_msg = llm_with_tools.invoke( # STEP 2: Use llm_with_tools to invoke
             [
                 SystemMessage(
                     content=(
@@ -235,6 +236,7 @@ def fetch_jobs_node(state: JobSearchState) -> dict[str, Any]:
                 HumanMessage(content=prompt),
             ]
         )
+        
     except Exception as exc:
         return {"raw_jobs": [], "error": f"Groq LLM tool-calling failed: {exc}"}
 
