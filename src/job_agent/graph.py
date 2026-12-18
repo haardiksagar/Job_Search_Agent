@@ -63,6 +63,7 @@ class JobSearchState(TypedDict, total=False):
 def _execute_tool_calls(
     tool_calls: list[dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], str | None, list[dict[str, Any]]]:
+    #(Jobs, error, executed) is going to be returned
     """Execute search_remotive_jobs tool calls and deduplicate returned listings."""
     jobs: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -73,11 +74,18 @@ def _execute_tool_calls(
         if call.get("name") != search_remotive_jobs.name:
             continue
         args = call.get("args") or {}
-        result = search_remotive_jobs.invoke(args)
+        result = search_remotive_jobs.invoke(args) 
+
+        """instead of using invoke can't we directly pass the args like: 
+        result = search_remotive_jobs(args)"""
+
         executed.append({"name": search_remotive_jobs.name, "args": args})
         if result.get("error"):
             last_error = result["error"]
         for job in result.get("jobs", []):
+        # result.get("jobs", []) — gets the "jobs" list from the result 
+        # dictionary, or returns an empty list [] if "jobs" is missing (so the loop 
+        # doesn't crash)
             key = str(
                 job.get("id")
                 or job.get("url")
@@ -153,6 +161,9 @@ def clarify_user_node(state: JobSearchState) -> Command[Literal["fetch_jobs", "g
     )
 
     if isinstance(decision, dict):
+    # • isinstance(decision, dict) -> Checks if decision is a dictionary.
+    # • isinstance(10, int) -> Returns True because 10 is an integer.
+    # • isinstance("hello", int) -> Returns False because "hello" is a string, not an integer.
         action = str(decision.get("action", "clarify")).strip().lower()
         payload = decision
     elif isinstance(decision, str):
