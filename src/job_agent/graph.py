@@ -260,13 +260,31 @@ def broaden_search_node(state: JobSearchState) -> dict[str, Any]:
     """Retry node: increments retry_count, backs off on errors, and relaxes filters."""
     next_retry = state.get("retry_count", 0) + 1
     backoff = state.get("retry_backoff_seconds", DEFAULT_CONFIG.retry_backoff_seconds)
+    # """
+    # retry_backoff_seconds is the base number of seconds to wait before retrying a 
+    # failed API call.
+
+    # "Backoff" means intentionally pausing between retries instead of hammering the 
+    # server immediately (which helps recover from rate limits like HTTP 429 or brief 
+    # network hiccups).
+
+    # By default in config.py, retry_backoff_seconds = 1.5.
+    # On line 263 of graph.py, time.sleep(backoff * next_retry) scales the wait time up 
+    # with each retry:
+    
+    # Retry 1: waits 1.5 × 1 = 1.5 seconds
+    # Retry 2: waits 1.5 × 2 = 3.0 seconds
+
+    # Putting it in state also lets automated tests pass retry_backoff_seconds: 0.0 so 
+    # tests finish instantly without sleeping.
+    # """
     if state.get("error") and backoff > 0:
         time.sleep(backoff * next_retry)
 
     notes = list(state.get("run_notes") or [])
     updates: dict[str, Any] = {"retry_count": next_retry, "error": None}
     if state.get("category"):
-        updates["category"] = None
+        updates["category"] = None #drops the restrictive category filter so the next search is broader.
         notes.append(f"Retry {next_retry}: dropped category filter to broaden results.")
     else:
         notes.append(f"Retry {next_retry}: broadened search after low/failed results.")
@@ -292,6 +310,19 @@ def should_retry_or_proceed(state: JobSearchState) -> Literal["retry", "analyze"
         return "retry"
 
     return "analyze" if jobs else "report"
+    # """
+    # Line 312 (return "analyze" if jobs else "report") is Python's one-line if / else (ternary expression):
+
+    # If jobs has at least 1 job (truthy) → returns "analyze".
+    # If jobs is empty [] (falsy) → returns "report".
+    # Why it's needed here
+
+    # You only reach line 312 after all retries are used up (retry_count >= max_retries). 
+    # For example, if you asked for min_postings = 10 and after 2 retries you only found 
+    # 3 jobs, jobs is still non-empty — so instead of throwing those 3 jobs away, it 
+    # routes to "analyze" to analyze what it found. If 0 jobs were found, it skips 
+    # analysis and goes straight to "report".
+    # """
 
 
 def analyze_jobs_node(state: JobSearchState) -> dict[str, Any]:
