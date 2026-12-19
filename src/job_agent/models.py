@@ -71,7 +71,8 @@ class JobListing(BaseModel):
     def _normalize_raw_job(cls, data: Any) -> Any:
         if not isinstance(data, dict):
             return data
-        normalized = dict(data) # makes a shallow copy so we don't accidentally modify the original raw_job dictionary.
+        normalized = dict(data) # makes a shallow copy so we don't accidentally 
+                                # modify the original raw_job dictionary.
         normalized["description"] = strip_html(str(normalized.get("description") or ""))
         normalized["salary"] = str(normalized.get("salary") or "").strip()
         if normalized.get("salary_min") is None and normalized.get("salary_max") is None:

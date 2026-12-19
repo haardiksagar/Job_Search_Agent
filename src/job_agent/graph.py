@@ -336,7 +336,10 @@ def analyze_jobs_node(state: JobSearchState) -> dict[str, Any]:
         notes.append(f"Processed {len(validated)} postings across {num_batches} batches.")
         summary = analyze_jobs(validated, extra_skills=state.get("extra_skills"))
         return {
-            "validated_jobs": [job.model_dump() for job in validated],
+            "validated_jobs": [job.model_dump() for job in validated], 
+            #converts every JobListing Pydantic object in validated back into a 
+            # plain Python dict using .model_dump(), and saves that list into 
+            # state["validated_jobs"].
             "analysis": summary.model_dump(),
             "run_notes": notes,
         }
@@ -353,7 +356,7 @@ def generate_report_node(state: JobSearchState) -> dict[str, Any]:
     validated_dicts = state.get("validated_jobs") or []
     jobs = [JobListing.model_validate(j) for j in validated_dicts]
 
-    analysis_dict = state.get("analysis")
+    analysis_dict = state.get("analysis") # analysis dict → AnalysisSummary object
     summary = (
         AnalysisSummary.model_validate(analysis_dict)
         if analysis_dict
@@ -416,6 +419,7 @@ def make_thread_config(thread_id: str | None = None) -> dict[str, Any]:
 def build_graph(checkpointer: BaseCheckpointSaver | None = None):
     """Build and compile the Talent Market Scout LangGraph with checkpointing."""
     builder = StateGraph(JobSearchState)
+    # builder.add_node("node_name", function_name)
     builder.add_node("assess_clarity", assess_clarity_node)
     builder.add_node("clarify_user", clarify_user_node)
     builder.add_node("fetch_jobs", fetch_jobs_node)
@@ -425,10 +429,10 @@ def build_graph(checkpointer: BaseCheckpointSaver | None = None):
 
     builder.add_edge(START, "assess_clarity")
     builder.add_conditional_edges(
-        "assess_clarity",
+        "assess_clarity", # After assess_clarity finishes, LangGraph calls route_after_clarity(state)
         route_after_clarity,
         {
-            "clarify": "clarify_user",
+            "clarify": "clarify_user", # clarify_user is Key in the above dict to call fn
             "fetch": "fetch_jobs",
             "report": "generate_report",
         },
